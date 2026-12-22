@@ -66,6 +66,7 @@ pub struct QemuApp {
     last_save_at: Instant,
     show_about: bool,
     disk_dlg: Option<DiskCreate>,
+    rename_dlg: Option<String>,
     /// 已发出优雅关机信号，等待客户机自己退出
     shutdown_since: Option<Instant>,
     // 快照管理对话框
@@ -120,6 +121,7 @@ impl QemuApp {
             last_save_at: Instant::now(),
             show_about: false,
             disk_dlg: None,
+            rename_dlg: None,
             shutdown_since: None,
             snap_open: false,
             snap_loaded: false,
@@ -416,6 +418,7 @@ impl eframe::App for QemuApp {
 
         self.disk_dialog(ctx);
         self.snap_dialog(ctx);
+        self.rename_dialog(ctx);
         self.about_window(ctx);
 
         if self.proc.is_some() {
@@ -517,6 +520,9 @@ impl QemuApp {
             }
             if ui.button("⧉ 复制").clicked() {
                 self.add_vm(true);
+            }
+            if ui.button("✏ 重命名").clicked() {
+                self.rename_dlg = Some(self.cfg.name.clone());
             }
             if ui.button("🗑 删除").clicked() {
                 self.delete_vm();
@@ -975,6 +981,92 @@ impl QemuApp {
                     self.status_bad = true;
                 }
             }
+        }
+    }
+
+    /// 重命名对话框：改完名字落盘时自动清理旧配置文件。
+    fn rename_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut new_name) = self.rename_dlg.take() else {
+            return;
+        };
+
+        let old_name = self.cfg.name.clone();
+        let running_here = self.running_name.as_deref() == Some(old_name.as_str());
+        let mut confirm = false;
+        let mut cancel = false;
+        let mut err: Option<String> = None;
+
+        let mut open = true;
+        egui::Window::new("重命名虚拟机")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                if running_here {
+                    ui.label("这台虚拟机正在运行，先停止再重命名。");
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.label("新名称：");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut new_name)
+                                .desired_width(220.0)
+                                .hint_text("不能为空、不能与其他虚拟机重名"),
+                        );
+                    });
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button("确定").clicked() {
+                        if running_here {
+                            err = Some("运行中的虚拟机不能重命名。".to_owned());
+                        } else {
+                            confirm = true;
+                        }
+                    }
+                    if ui.button("取消").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+
+        // 点 X 或取消：直接关闭丢弃
+        if !open || cancel {
+            return;
+        }
+
+        if confirm {
+            let name = new_name.trim().to_owned();
+            if name.is_empty() {
+                err = Some("名称不能为空。".to_owned());
+            } else if name == old_name {
+                // 没改，直接关
+                return;
+            } else if self.vms.iter().enumerate().any(|(i, v)| {
+                i != self.sel && v.name.trim().eq_ignore_ascii_case(&name)
+            }) {
+                err = Some(format!("名称「{}」已被其他虚拟机占用。", name));
+            } else {
+                self.cfg.name = name.clone();
+                self.commit_now();
+                if self.status_bad {
+                    // 落盘失败（比如保存出错），把名字改回去
+                    self.cfg.name = old_name;
+                } else {
+                    self.status = format!("已重命名为「{}」。", name);
+                    self.status_bad = false;
+                    self.snap_loaded = false;
+                    return;
+                }
+            }
+            if let Some(e) = err {
+                self.status = e;
+                self.status_bad = true;
+            }
+            // 出错时把输入内容放回去，让用户改
+            self.rename_dlg = Some(new_name);
+        } else {
+            // 确定没按但窗口还开着（比如点了别的）——放回原值
+            self.rename_dlg = Some(new_name);
         }
     }
 
