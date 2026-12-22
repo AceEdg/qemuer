@@ -541,6 +541,12 @@ pub fn create_disk(
     if Path::new(path).exists() {
         return Err(format!("目标文件已存在，换个名字或先删掉它：{}", path));
     }
+    // 顺带把虚拟机目录建出来
+    if let Some(parent) = Path::new(path).parent() {
+        if let Err(e) = std::fs::create_dir_all(parent) {
+            return Err(format!("创建目录失败（{}）：{}", parent.display(), e));
+        }
+    }
 
     let mut cmd = Command::new(qemu_img);
     cmd.arg("create").arg("-f").arg(format);
@@ -572,6 +578,38 @@ pub fn create_disk(
 
 // ───────────────────────── 多虚拟机配置存储 ─────────────────────────
 
+/// VM 名 → 安全名（保留字母数字/汉字/空格/-_.，其余转下划线），用作文件名/目录名
+pub fn sanitize_vm_name(name: &str) -> String {
+    let safe: String = name
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' || c == ' ' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let safe = safe.trim();
+    if safe.is_empty() {
+        "vm".to_owned()
+    } else {
+        safe.to_owned()
+    }
+}
+
+/// 每台虚拟机的默认磁盘目录：<文档>\QemuEr\vms\<VM 名>\
+pub fn vm_disk_dir(vm_name: &str) -> Option<PathBuf> {
+    let home = std::env::var_os("USERPROFILE").map(PathBuf::from)?;
+    Some(
+        home.join("Documents")
+            .join("QemuEr")
+            .join("vms")
+            .join(sanitize_vm_name(vm_name)),
+    )
+}
+
 /// 每台虚拟机一个 JSON 文件，放在 <配置目录>\vms\ 下。
 pub struct VmStore {
     dir: PathBuf,
@@ -597,20 +635,7 @@ impl VmStore {
 
     /// VM 名 → 安全文件名（保留字母数字/汉字/空格/-_.，其余转下划线）
     fn file_for(name: &str) -> String {
-        let safe: String = name
-            .trim()
-            .chars()
-            .map(|c| {
-                if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' || c == ' ' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let safe = safe.trim();
-        let safe = if safe.is_empty() { "vm" } else { safe };
-        format!("{}.json", safe)
+        format!("{}.json", sanitize_vm_name(name))
     }
 
     pub fn load_all(&self) -> Vec<VmConfig> {

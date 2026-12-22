@@ -31,15 +31,28 @@ const DISK_FORMATS: &[&str] = &["qcow2", "raw"];
 /// 新建磁盘镜像对话框的状态
 struct DiskCreate {
     path: String,
+    /// 虚拟机专属目录下的默认路径（「用虚拟机目录」按钮恢复用）
+    default_path: String,
     format: String,
     gib: u32,
     prealloc: bool,
 }
 
-impl Default for DiskCreate {
-    fn default() -> Self {
+impl DiskCreate {
+    fn for_vm(vm_name: &str) -> Self {
+        let default_path = qemu::vm_disk_dir(vm_name)
+            .map(|d| {
+                d.join(format!(
+                    "{}.qcow2",
+                    qemu::sanitize_vm_name(vm_name)
+                ))
+                .to_string_lossy()
+                .into_owned()
+            })
+            .unwrap_or_default();
         Self {
-            path: String::new(),
+            path: default_path.clone(),
+            default_path,
             format: "qcow2".to_owned(),
             gib: 64,
             prealloc: false,
@@ -457,7 +470,7 @@ impl QemuApp {
                 self.detect_qemu();
             }
             if ui.button("新建磁盘").clicked() {
-                self.disk_dlg = Some(DiskCreate::default());
+                self.disk_dlg = Some(DiskCreate::for_vm(&self.cfg.name));
             }
             if ui.button("快照").clicked() {
                 self.snap_open = true;
@@ -769,6 +782,21 @@ impl QemuApp {
                                     {
                                         dlg.path = p.to_string_lossy().into_owned();
                                     }
+                                }
+                            });
+                            ui.end_row();
+
+                            ui.label("目录");
+                            ui.horizontal(|ui| {
+                                let dir = std::path::Path::new(&dlg.default_path)
+                                    .parent()
+                                    .map(|p| p.to_path_buf())
+                                    .unwrap_or_default();
+                                ui.label(
+                                    RichText::new(dir.display().to_string()).small().weak(),
+                                );
+                                if ui.small_button("用虚拟机目录").clicked() {
+                                    dlg.path = dlg.default_path.clone();
                                 }
                             });
                             ui.end_row();
