@@ -12,6 +12,9 @@ fn main() -> eframe::Result<()> {
     if let Some(code) = create_disk_mode() {
         std::process::exit(code);
     }
+    if let Some(code) = qmp_mode() {
+        std::process::exit(code);
+    }
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -91,6 +94,39 @@ fn create_disk_mode() -> Option<i32> {
         Ok(()) => {
             println!("OK: {}", path);
             Some(0)
+        }
+        Err(e) => {
+            eprintln!("{}", e);
+            Some(1)
+        }
+    }
+}
+
+/// `qemu-gui.exe --qmp <端口> <命令>`：向 QMP 执行一条命令（测试/调试用）。
+/// 例：--qmp 4444 query-status
+fn qmp_mode() -> Option<i32> {
+    let argv: Vec<String> = std::env::args().collect();
+    let pos = argv.iter().position(|a| a == "--qmp")?;
+    let port: u16 = match argv.get(pos + 1).and_then(|s| s.parse().ok()) {
+        Some(p) => p,
+        None => {
+            eprintln!("用法: --qmp <端口> <命令>   例如 --qmp 4444 query-status");
+            return Some(2);
+        }
+    };
+    let command = argv
+        .get(pos + 2)
+        .map(|s| s.as_str())
+        .unwrap_or("query-status");
+
+    match qemu::qmp_command(port, command, None) {
+        Ok(resp) => {
+            println!("{}", resp);
+            if resp.contains("\"error\"") {
+                Some(1)
+            } else {
+                Some(0)
+            }
         }
         Err(e) => {
             eprintln!("{}", e);

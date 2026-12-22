@@ -1,7 +1,8 @@
 //! QEMU 相关：配置模型、命令行拼装、可执行文件探测、子进程与日志。
 
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -703,6 +704,8 @@ pub struct VmProcess {
     child: Child,
     pub pid: u32,
     started: Instant,
+    /// QMP 监听端口（优雅关机用）
+    pub qmp_port: Option<u16>,
 }
 
 impl VmProcess {
@@ -740,6 +743,13 @@ pub fn spawn(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
+    // 挂一个 QMP 端口，优雅关机用
+    let qmp_port = alloc_port();
+    if let Some(port) = qmp_port {
+        cmd.arg("-qmp")
+            .arg(format!("tcp:127.0.0.1:{},server,nowait", port));
+    }
+
     // 不要把 QEMU 的控制台窗口弹出来（它自己的显示窗口不受影响）
     #[cfg(windows)]
     {
@@ -762,5 +772,75 @@ pub fn spawn(
         child,
         pid,
         started: Instant::now(),
+        qmp_port,
     })
+}
+
+// ───────────────────────────── QMP ─────────────────────────────
+
+/// 找一个空闲 TCP 端口（先占后放，有小概率竞态，够用）。
+pub fn alloc_port() -> Option<u16> {
+    std::net::TcpListener::bind(("127.0.0.1", 0))
+        .ok()
+        .and_then(|l| l.local_addr().ok())
+        .map(|a| a.port())
+}
+
+/// 连接 QMP、完成握手、执行一条命令，返回应答文本。
+/// 最后一步读应答时连接被对端关掉（比如执行 quit）不算失败。
+pub fn qmp_command(port: u16, execute: &str, args: Option<&str>) -> Result<String, String> {
+    let addr = format!("127.0.0.1:{}", port);
+    let mut stream = TcpStream::connect(&addr)
+        .map_err(|e| format!("连不上 QMP（{}）：{}", addr, e))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .map_err(|e| e.to_string())?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(3)))
+        .map_err(|e| e.to_string())?;
+
+    let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
+    let mut line = String::new();
+
+    // 1. 问候
+    reader
+        .read_line(&mut line)
+        .map_err(|e| format!("读 QMP 问候失败：{}", e))?;
+    if line.trim().is_empty() {
+        return Err("QMP 没有返回问候信息".to_owned());
+    }
+
+    let send = |s: &mut TcpStream, text: &str| -> Result<(), String> {
+        s.write_all(text.as_bytes())
+            .map_err(|e| format!("写 QMP 失败：{}", e))
+    };
+
+    // 2. 握手
+    send(&mut stream, "{\"execute\":\"qmp_capabilities\"}\n")?;
+    line.clear();
+    reader
+        .read_line(&mut line)
+        .map_err(|e| format!("读 QMP 应答失败：{}", e))?;
+
+    // 3. 命令
+    let cmd = match args {
+        Some(a) => format!("{{\"execute\":\"{}\",\"arguments\":{}}}\n", execute, a),
+        None => format!("{{\"execute\":\"{}\"}}\n", execute),
+    };
+    send(&mut stream, &cmd)?;
+    line.clear();
+    match reader.read_line(&mut line) {
+        Ok(0) | Err(_) => Ok("(无响应，连接已关闭)".to_owned()),
+        Ok(_) => Ok(line.trim().to_owned()),
+    }
+}
+
+/// 优雅关机：给客户机发 ACPI 关机事件，由客户机自己走正常关机流程。
+pub fn qmp_powerdown(port: u16) -> Result<(), String> {
+    let resp = qmp_command(port, "system_powerdown", None)?;
+    if resp.contains("\"error\"") {
+        Err(format!("QMP 返回错误：{}", resp))
+    } else {
+        Ok(())
+    }
 }

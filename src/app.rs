@@ -66,6 +66,8 @@ pub struct QemuApp {
     last_save_at: Instant,
     show_about: bool,
     disk_dlg: Option<DiskCreate>,
+    /// 已发出优雅关机信号，等待客户机自己退出
+    shutdown_since: Option<Instant>,
 }
 
 impl QemuApp {
@@ -113,6 +115,7 @@ impl QemuApp {
             last_save_at: Instant::now(),
             show_about: false,
             disk_dlg: None,
+            shutdown_since: None,
         }
     }
 
@@ -127,12 +130,18 @@ impl QemuApp {
         if let Some(code) = finished {
             self.proc = None;
             self.running_name = None;
+            self.shutdown_since = None;
             self.status = match code {
                 Some(c) => format!("虚拟机已退出（退出码 {}）。", c),
                 None => "虚拟机已退出。".to_owned(),
             };
             self.status_bad = code.map(|c| c != 0).unwrap_or(true);
             self.log.push(format!("—— 进程结束：{} ——", self.status));
+        } else if let Some(since) = self.shutdown_since {
+            if since.elapsed() > Duration::from_secs(60) {
+                self.status = "已发送关机信号但客户机还没退出——可能没有响应 ACPI，可点「强制停止」。".to_owned();
+                self.status_bad = true;
+            }
         }
     }
 
@@ -318,6 +327,7 @@ impl QemuApp {
                 self.status = format!("「{}」已启动（PID {}）。关掉 QEMU 窗口即退出。", self.cfg.name, p.pid);
                 self.status_bad = false;
                 self.running_name = Some(self.cfg.name.clone());
+                self.shutdown_since = None;
                 self.proc = Some(p);
             }
             Err(e) => {
@@ -327,6 +337,31 @@ impl QemuApp {
             }
         }
         self.force_save();
+    }
+
+    /// 优雅关机：QMP 发 ACPI 关机事件；失败自动回退强杀。
+    fn shutdown_vm(&mut self) {
+        let Some(p) = &self.proc else {
+            return;
+        };
+        let Some(port) = p.qmp_port else {
+            self.status = "这台虚拟机没有 QMP 端口，只能强制停止。".to_owned();
+            self.status_bad = true;
+            return;
+        };
+        match qemu::qmp_powerdown(port) {
+            Ok(()) => {
+                self.shutdown_since = Some(Instant::now());
+                self.status = "已发送 ACPI 关机信号，等待客户机自己关机；不想等可点「强制停止」。".to_owned();
+                self.status_bad = false;
+                self.log.push("—— QMP system_powerdown 已发送 ——".to_owned());
+            }
+            Err(e) => {
+                self.status = format!("优雅关机失败（{}），改为强制停止。", e);
+                self.status_bad = true;
+                self.stop_vm();
+            }
+        }
     }
 
     fn stop_vm(&mut self) {
@@ -339,6 +374,7 @@ impl QemuApp {
                 self.status = "已停止（相当于直接断电）。".to_owned();
                 self.status_bad = false;
                 self.running_name = None;
+                self.shutdown_since = None;
             }
             Err(e) => {
                 self.status = format!("停止失败：{}", e);
@@ -388,7 +424,10 @@ impl QemuApp {
             ui.add_space(10.0);
 
             if running {
-                if ui.button("停止").clicked() {
+                if ui.button("关机").clicked() {
+                    self.shutdown_vm();
+                }
+                if ui.button("强制停止").clicked() {
                     self.stop_vm();
                 }
             } else if ui.button("启动").clicked() {
