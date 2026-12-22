@@ -48,7 +48,15 @@ impl Default for DiskCreate {
 }
 
 pub struct QemuApp {
+    /// 当前正在编辑的配置（vms[sel] 的编辑镜像）
     cfg: VmConfig,
+    vms: Vec<VmConfig>,
+    sel: usize,
+    store: qemu::VmStore,
+    /// 上次落盘时的 VM 名，用于重命名时清理旧文件
+    saved_name: String,
+    /// 正在运行的 VM 名（当前版本同时只跑一台）
+    running_name: Option<String>,
     proc: Option<VmProcess>,
     log: LogHandle,
     status: String,
@@ -62,23 +70,40 @@ pub struct QemuApp {
 
 impl QemuApp {
     pub fn new() -> Self {
-        let mut cfg = qemu::load_config().unwrap_or_default();
-        if cfg.qemu_path.trim().is_empty() {
-            if let Some(found) = qemu::find_qemu() {
-                cfg.qemu_path = found;
+        let store = qemu::VmStore::new();
+        let mut vms = store.load_all();
+        if vms.is_empty() {
+            // 旧版单配置迁移，或者全新安装给一台默认虚拟机
+            let mut first = qemu::load_config().unwrap_or_default();
+            if first.qemu_path.trim().is_empty() {
+                if let Some(found) = qemu::find_qemu() {
+                    first.qemu_path = found;
+                }
             }
+            first.sanitize();
+            let _ = store.save(&first, "", &[]);
+            vms.push(first);
         }
-        cfg.sanitize();
+        for v in &mut vms {
+            v.sanitize();
+        }
 
+        let cfg = vms[0].clone();
         let last_saved = serde_json::to_string(&cfg).unwrap_or_default();
         let status = if cfg.qemu_path.is_empty() {
             "没找到 QEMU。请安装 QEMU，或点“检测 QEMU” / 手动选择 qemu-system-x86_64.exe。".to_owned()
         } else {
             "就绪".to_owned()
         };
+        let saved_name = cfg.name.clone();
 
         Self {
             cfg,
+            vms,
+            sel: 0,
+            store,
+            saved_name,
+            running_name: None,
             proc: None,
             log: LogHandle::new(),
             status,
@@ -101,12 +126,50 @@ impl QemuApp {
 
         if let Some(code) = finished {
             self.proc = None;
+            self.running_name = None;
             self.status = match code {
                 Some(c) => format!("虚拟机已退出（退出码 {}）。", c),
                 None => "虚拟机已退出。".to_owned(),
             };
             self.status_bad = code.map(|c| c != 0).unwrap_or(true);
             self.log.push(format!("—— 进程结束：{} ——", self.status));
+        }
+    }
+
+    /// 把当前编辑内容写回列表与磁盘；名字变了会清理旧文件。
+    fn commit_now(&mut self) {
+        if self.sel >= self.vms.len() {
+            return;
+        }
+        let name = self.cfg.name.trim().to_owned();
+        if name.is_empty() {
+            self.status = "虚拟机名称不能为空。".to_owned();
+            self.status_bad = true;
+            return;
+        }
+        let dup = self
+            .vms
+            .iter()
+            .enumerate()
+            .any(|(i, v)| i != self.sel && v.name.trim() == name);
+        if dup {
+            self.status = format!("名称“{}”和其他虚拟机重复，改一个再保存。", name);
+            self.status_bad = true;
+            return;
+        }
+
+        self.vms[self.sel] = self.cfg.clone();
+        let names: Vec<String> = self.vms.iter().map(|v| v.name.clone()).collect();
+        let prev = std::mem::replace(&mut self.saved_name, name);
+        match self.store.save(&self.cfg, &prev, &names) {
+            Ok(()) => {
+                self.last_saved = serde_json::to_string(&self.cfg).unwrap_or_default();
+            }
+            Err(e) => {
+                self.saved_name = prev;
+                self.status = format!("配置保存失败：{}", e);
+                self.status_bad = true;
+            }
         }
     }
 
@@ -119,24 +182,84 @@ impl QemuApp {
         let Ok(cur) = serde_json::to_string(&self.cfg) else {
             return;
         };
-        if cur == self.last_saved {
-            return;
-        }
-        if qemu::save_config(&self.cfg).is_ok() {
-            self.last_saved = cur;
+        if cur != self.last_saved {
+            self.commit_now();
         }
     }
 
     fn force_save(&mut self) {
-        match qemu::save_config(&self.cfg) {
-            Ok(()) => {
-                self.last_saved = serde_json::to_string(&self.cfg).unwrap_or_default();
-            }
-            Err(e) => {
-                self.status = format!("配置保存失败：{}", e);
-                self.status_bad = true;
-            }
+        self.commit_now();
+    }
+
+    // ───────────────────────── 虚拟机列表 ─────────────────────────
+
+    fn switch_vm(&mut self, idx: usize) {
+        if idx == self.sel || idx >= self.vms.len() {
+            return;
         }
+        self.commit_now();
+        self.sel = idx;
+        self.cfg = self.vms[idx].clone();
+        self.saved_name = self.cfg.name.clone();
+        self.last_saved = serde_json::to_string(&self.cfg).unwrap_or_default();
+        self.status = format!("已切换到「{}」。", self.cfg.name);
+        self.status_bad = false;
+    }
+
+    fn add_vm(&mut self, duplicate: bool) {
+        self.commit_now();
+
+        let mut c = if duplicate {
+            let mut c = self.cfg.clone();
+            c.name = format!("{} 副本", self.cfg.name);
+            c
+        } else {
+            let mut c = VmConfig::default();
+            c.qemu_path = self.cfg.qemu_path.clone();
+            c
+        };
+
+        let base = c.name.clone();
+        let mut n = 1;
+        while self.vms.iter().any(|v| v.name.trim() == c.name.trim()) {
+            n += 1;
+            c.name = format!("{} {}", base, n);
+        }
+
+        self.vms.push(c.clone());
+        self.sel = self.vms.len() - 1;
+        self.cfg = c;
+        self.saved_name = self.cfg.name.clone();
+        self.last_saved = serde_json::to_string(&self.cfg).unwrap_or_default();
+        self.commit_now();
+        self.status = format!("已创建「{}」。", self.cfg.name);
+        self.status_bad = false;
+    }
+
+    fn delete_vm(&mut self) {
+        if self.vms.len() <= 1 {
+            self.status = "至少要保留一个虚拟机配置。".to_owned();
+            self.status_bad = true;
+            return;
+        }
+        let name = self.vms[self.sel].name.clone();
+        if self.running_name.as_deref() == Some(name.as_str()) {
+            self.status = "这台虚拟机正在运行，先停止再删除。".to_owned();
+            self.status_bad = true;
+            return;
+        }
+        if let Err(e) = self.store.delete(&name) {
+            self.status = format!("删除配置文件失败：{}", e);
+            self.status_bad = true;
+            return;
+        }
+        self.vms.remove(self.sel);
+        self.sel = 0;
+        self.cfg = self.vms[0].clone();
+        self.saved_name = self.cfg.name.clone();
+        self.last_saved = serde_json::to_string(&self.cfg).unwrap_or_default();
+        self.status = format!("已删除「{}」。", name);
+        self.status_bad = false;
     }
 
     // ───────────────────────── 动作 ─────────────────────────
@@ -159,6 +282,11 @@ impl QemuApp {
 
     fn start_vm(&mut self, ctx: &egui::Context) {
         if self.proc.is_some() {
+            self.status = format!(
+                "「{}」正在运行。当前版本一次只能跑一台，先停止再启动。",
+                self.running_name.clone().unwrap_or_default()
+            );
+            self.status_bad = true;
             return;
         }
         self.cfg.sanitize();
@@ -187,8 +315,9 @@ impl QemuApp {
 
         match qemu::spawn(&self.cfg.qemu_path, &args, &self.log, ctx.clone()) {
             Ok(p) => {
-                self.status = format!("已启动（PID {}）。关掉 QEMU 窗口即退出。", p.pid);
+                self.status = format!("「{}」已启动（PID {}）。关掉 QEMU 窗口即退出。", self.cfg.name, p.pid);
                 self.status_bad = false;
+                self.running_name = Some(self.cfg.name.clone());
                 self.proc = Some(p);
             }
             Err(e) => {
@@ -209,6 +338,7 @@ impl QemuApp {
             Ok(()) => {
                 self.status = "已停止（相当于直接断电）。".to_owned();
                 self.status_bad = false;
+                self.running_name = None;
             }
             Err(e) => {
                 self.status = format!("停止失败：{}", e);
@@ -299,6 +429,46 @@ impl QemuApp {
     // ───────────────────────── 左侧配置 ─────────────────────────
 
     fn config_ui(&mut self, ui: &mut egui::Ui) {
+        // ── 虚拟机列表 ──
+        ui.label(RichText::new("虚拟机列表").strong());
+        let mut switch_to: Option<usize> = None;
+        egui::ScrollArea::vertical()
+            .max_height(110.0)
+            .show(ui, |ui| {
+                for (i, vm) in self.vms.iter().enumerate() {
+                    let running = self.running_name.as_deref() == Some(vm.name.as_str());
+                    let label = if running {
+                        format!("● {}（运行中）", vm.name)
+                    } else {
+                        format!("　{}", vm.name)
+                    };
+                    if ui
+                        .add(egui::SelectableLabel::new(i == self.sel, label))
+                        .clicked()
+                    {
+                        switch_to = Some(i);
+                    }
+                }
+            });
+        if let Some(i) = switch_to {
+            self.switch_vm(i);
+        }
+
+        ui.horizontal(|ui| {
+            if ui.button("➕ 新建").clicked() {
+                self.add_vm(false);
+            }
+            if ui.button("⧉ 复制").clicked() {
+                self.add_vm(true);
+            }
+            if ui.button("🗑 删除").clicked() {
+                self.delete_vm();
+            }
+        });
+
+        ui.add_space(6.0);
+        ui.separator();
+        ui.add_space(2.0);
         ui.label(RichText::new("虚拟机配置").strong());
         ui.add_space(4.0);
 

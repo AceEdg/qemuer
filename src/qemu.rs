@@ -430,16 +430,6 @@ pub fn load_config_from(path: &Path) -> Option<VmConfig> {
     serde_json::from_str(text).ok()
 }
 
-pub fn save_config(cfg: &VmConfig) -> std::io::Result<()> {
-    let path = config_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let text = serde_json::to_string_pretty(cfg)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
-    std::fs::write(path, text)
-}
-
 // ───────────────────────────── 日志缓冲 ─────────────────────────────
 
 #[derive(Clone)]
@@ -551,6 +541,159 @@ pub fn create_disk(
             "qemu-img 创建失败：{}",
             String::from_utf8_lossy(&out.stderr).trim()
         ))
+    }
+}
+
+// ───────────────────────── 多虚拟机配置存储 ─────────────────────────
+
+/// 每台虚拟机一个 JSON 文件，放在 <配置目录>\vms\ 下。
+pub struct VmStore {
+    dir: PathBuf,
+}
+
+impl Default for VmStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl VmStore {
+    pub fn new() -> Self {
+        let dir = config_path()
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_default()
+            .join("vms");
+        Self { dir }
+    }
+
+    #[cfg(test)]
+    pub fn with_dir(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    /// VM 名 → 安全文件名（保留字母数字/汉字/空格/-_.，其余转下划线）
+    fn file_for(name: &str) -> String {
+        let safe: String = name
+            .trim()
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' || c == ' ' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let safe = safe.trim();
+        let safe = if safe.is_empty() { "vm" } else { safe };
+        format!("{}.json", safe)
+    }
+
+    pub fn load_all(&self) -> Vec<VmConfig> {
+        let mut vms = Vec::new();
+        let Ok(rd) = std::fs::read_dir(&self.dir) else {
+            return vms;
+        };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                if let Some(cfg) = load_config_from(&path) {
+                    vms.push(cfg);
+                }
+            }
+        }
+        vms.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        vms
+    }
+
+    /// 保存一台 VM；名字变了就删旧文件（除非旧文件名被别的 VM 占用）。
+    pub fn save(
+        &self,
+        cfg: &VmConfig,
+        prev_name: &str,
+        all_names: &[String],
+    ) -> std::io::Result<()> {
+        std::fs::create_dir_all(&self.dir)?;
+        let prev = Self::file_for(prev_name);
+        let cur = Self::file_for(&cfg.name);
+        if prev != cur {
+            let taken = all_names
+                .iter()
+                .any(|n| Self::file_for(n) == prev && n.trim() != cfg.name.trim());
+            if !taken {
+                let _ = std::fs::remove_file(self.dir.join(&prev));
+            }
+        }
+        let text = serde_json::to_string_pretty(cfg)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        std::fs::write(self.dir.join(cur), text)
+    }
+
+    pub fn delete(&self, name: &str) -> std::io::Result<()> {
+        std::fs::remove_file(self.dir.join(Self::file_for(name)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        // 别用系统 %TEMP%（沙箱/权限问题），放工程 target 下
+        let d = std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join("target")
+            .join("test-tmp")
+            .join(tag);
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn save_load_rename_delete() {
+        let store = VmStore::with_dir(temp_dir("store"));
+
+        let mut a = VmConfig::default();
+        a.name = "虚拟机 A".to_owned();
+        let mut b = VmConfig::default();
+        b.name = "vm-b".to_owned();
+        b.memory_mb = 2048;
+
+        store.save(&a, "", &[]).unwrap();
+        store.save(&b, "", &[]).unwrap();
+
+        let loaded = store.load_all();
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0].name, "vm-b");
+        assert_eq!(loaded[1].name, "虚拟机 A");
+
+        // 重命名 A → C：旧文件应消失
+        // （应用的真实调用顺序：先把列表里的名字更新成新名，再 save）
+        let names: Vec<String> = vec!["vm-b".to_owned(), "虚拟机 C".to_owned()];
+        a.name = "虚拟机 C".to_owned();
+        store.save(&a, "虚拟机 A", &names).unwrap();
+        let loaded = store.load_all();
+        assert_eq!(loaded.len(), 2);
+        assert!(loaded.iter().any(|v| v.name == "虚拟机 C"));
+        assert!(!store.dir.join("虚拟机 A.json").exists());
+        assert!(store.dir.join("虚拟机 C.json").exists());
+
+        // 删除
+        store.delete("vm-b").unwrap();
+        let loaded = store.load_all();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].name, "虚拟机 C");
+
+        let _ = std::fs::remove_dir_all(&store.dir);
+    }
+
+    #[test]
+    fn sanitize_filename() {
+        assert_eq!(VmStore::file_for("a/b\\c:d"), "a_b_c_d.json");
+        assert_eq!(VmStore::file_for("  "), "vm.json");
+        assert_eq!(VmStore::file_for("Windows 11"), "Windows 11.json");
     }
 }
 

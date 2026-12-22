@@ -6,12 +6,13 @@ Rust + egui 写的 QEMU 前端。左侧填参数，点「启动」，QEMU 自己
 
 ## 功能
 
+- **多虚拟机配置列表**：新建 / 复制 / 删除 / 重命名，每台一个 JSON 文件（`%APPDATA%\qemu-gui\vms\`），旧版单配置自动迁移；运行中的虚拟机在列表里标 ●
 - 启动 / 停止 `qemu-system-x86_64`，实时抓取 QEMU 的 stdout / stderr 到界面里
 - 创建磁盘镜像（`qemu-img create`：qcow2 / raw，1~8192 GiB，可选预分配元数据）
 - 配置项：内存、CPU 核心与型号、机器类型（q35 / pc）、加速器（whpx / tcg）、显卡（std / virtio / vga-gl / vmware / qxl）、显示后端（默认 / gtk / sdl / none / vnc）、磁盘镜像与总线（ide / sata / virtio / scsi）、安装 ISO、启动顺序、NAT 网络与网卡型号、USB 平板、RTC 本地时间、TCG 多线程、可选固件、任意额外参数
 - 自动探测 `qemu-system-x86_64.exe` 和 `qemu-img.exe`，也可手动指定
 - 命令预览：启动前就能看到拼出来的完整命令行，可一键复制
-- 配置自动保存到 `%APPDATA%\qemu-gui\vm.json`，下次打开接着用；旧配置里的非法值会自动收敛为安全值
+- 配置自动保存；旧配置里的非法值会自动收敛为安全值
 
 ## 需要先装
 
