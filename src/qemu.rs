@@ -413,15 +413,40 @@ pub fn resolve_exe(exe: &str) -> Option<PathBuf> {
 // ───────────────────────────── 配置文件 ─────────────────────────────
 
 pub fn config_path() -> PathBuf {
+    data_dir().join("vm.json")
+}
+
+/// 数据目录：%APPDATA%\QemuEr（旧版是 %APPDATA%\qemu-gui）
+fn data_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from))
         .unwrap_or_else(std::env::temp_dir);
-    base.join("qemu-gui").join("vm.json")
+    base.join("QemuEr")
+}
+
+fn legacy_data_dir() -> Option<PathBuf> {
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from))
+        .unwrap_or_else(std::env::temp_dir);
+    let old = base.join("qemu-gui");
+    old.is_dir().then_some(old)
 }
 
 pub fn load_config() -> Option<VmConfig> {
-    load_config_from(&config_path())
+    let new_path = config_path();
+    if new_path.exists() {
+        return load_config_from(&new_path);
+    }
+    // 旧版单配置迁移
+    if let Some(old) = legacy_data_dir() {
+        let p = old.join("vm.json");
+        if p.exists() {
+            return load_config_from(&p);
+        }
+    }
+    None
 }
 
 pub fn load_config_from(path: &Path) -> Option<VmConfig> {
@@ -560,11 +585,8 @@ impl Default for VmStore {
 
 impl VmStore {
     pub fn new() -> Self {
-        let dir = config_path()
-            .parent()
-            .map(|p| p.to_path_buf())
-            .unwrap_or_default()
-            .join("vms");
+        let dir = data_dir().join("vms");
+        migrate_legacy_vms(&dir);
         Self { dir }
     }
 
@@ -633,6 +655,31 @@ impl VmStore {
 
     pub fn delete(&self, name: &str) -> std::io::Result<()> {
         std::fs::remove_file(self.dir.join(Self::file_for(name)))
+    }
+}
+
+/// 改名 QemuEr 后，把旧 %APPDATA%\qemu-gui\vms\ 里的配置复制过来。
+fn migrate_legacy_vms(dir: &Path) {
+    if dir.is_dir() {
+        return;
+    }
+    let Some(old) = legacy_data_dir() else {
+        return;
+    };
+    let old_vms = old.join("vms");
+    let Ok(rd) = std::fs::read_dir(&old_vms) else {
+        return;
+    };
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) == Some("json") {
+            if let Some(name) = path.file_name() {
+                let _ = std::fs::copy(&path, dir.join(name));
+            }
+        }
     }
 }
 

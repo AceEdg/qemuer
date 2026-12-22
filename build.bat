@@ -7,7 +7,7 @@ cargo build --release
 if errorlevel 1 goto fail
 
 echo.
-echo Build OK: target\release\qemu-gui.exe
+echo Build OK: target\release\qemuer.exe
 pause
 exit /b 0
 

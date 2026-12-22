@@ -1,4 +1,4 @@
-# QEMU 图形管理器
+# QemuEr
 
 Rust + egui 写的 QEMU 前端。左侧填参数，点「启动」，QEMU 自己的显示窗口会弹出来；关掉那个窗口虚拟机就结束。
 
@@ -14,7 +14,7 @@ Rust + egui 写的 QEMU 前端。左侧填参数，点「启动」，QEMU 自己
 - 配置项：内存、CPU 核心与型号、机器类型（q35 / pc）、加速器（whpx / tcg）、显卡（std / virtio / vga-gl / vmware / qxl）、显示后端（默认 / gtk / sdl / none / vnc）、磁盘镜像与总线（ide / sata / virtio / scsi）、安装 ISO、启动顺序、NAT 网络与网卡型号、USB 平板、RTC 本地时间、TCG 多线程、可选固件、任意额外参数
 - 自动探测 `qemu-system-x86_64.exe` 和 `qemu-img.exe`，也可手动指定
 - 命令预览：启动前就能看到拼出来的完整命令行，可一键复制
-- 配置自动保存；旧配置里的非法值会自动收敛为安全值
+- 配置自动保存到 `%APPDATA%\QemuEr\`（多台虚拟机在 `vms\` 子目录，每台一个 JSON；旧版 `%APPDATA%\qemu-gui` 的配置会自动迁移）
 
 ## 需要先装
 
@@ -28,7 +28,7 @@ Rust + egui 写的 QEMU 前端。左侧填参数，点「启动」，QEMU 自己
 cargo run --release
 ```
 
-或双击 `build.bat`，产物在 `target\release\qemu-gui.exe`。release 版是 GUI 子系统，不带控制台窗口。
+或双击 `build.bat`，产物在 `target\release\qemuer.exe`。release 版是 GUI 子系统，不带控制台窗口。
 
 首次编译要拉 eframe / egui 的依赖，几分钟。
 
@@ -47,16 +47,16 @@ cargo run -- --print-args
 cargo run -- --print-args --config C:\path\to\vm.json
 
 # 命令行创建磁盘镜像（release 版可用）
-qemu-gui.exe --create-disk D:\vm\disk.qcow2 --size 64 [--format raw] [--prealloc] [--qemu "C:\Program Files\qemu\qemu-system-x86_64.exe"]
+qemuer.exe --create-disk D:\vm\disk.qcow2 --size 64 [--format raw] [--prealloc] [--qemu "C:\Program Files\qemu\qemu-system-x86_64.exe"]
 
 # QMP 调试：向运行中的 VM 执行一条 QMP 命令
-qemu-gui.exe --qmp 44450 query-status
+qemuer.exe --qmp 44450 query-status
 
 # 快照操作（VM 须停止，磁盘须 qcow2）
-qemu-gui.exe --snap D:\vm\disk.qcow2 list
-qemu-gui.exe --snap D:\vm\disk.qcow2 create clean-system
-qemu-gui.exe --snap D:\vm\disk.qcow2 apply clean-system
-qemu-gui.exe --snap D:\vm\disk.qcow2 delete clean-system
+qemuer.exe --snap D:\vm\disk.qcow2 list
+qemuer.exe --snap D:\vm\disk.qcow2 create clean-system
+qemuer.exe --snap D:\vm\disk.qcow2 apply clean-system
+qemuer.exe --snap D:\vm\disk.qcow2 delete clean-system
 ```
 
 ## 已知坑（重要，全部实测过）
@@ -95,6 +95,4 @@ src/qemu.rs    配置模型、命令行拼装、QEMU/qemu-img 探测、磁盘创
 src/fonts.rs   从系统加载 CJK 字体给 egui
 ```
 
-## License
-
-MIT
+MIT License（见 LICENSE）

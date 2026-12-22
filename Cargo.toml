@@ -1,8 +1,8 @@
 [package]
-name = "qemu-gui"
+name = "qemuer"
 version = "0.1.0"
 edition = "2021"
-description = "QEMU 图形前端（Rust + egui）"
+description = "QemuEr —— QEMU 图形前端（Rust + egui）"
 
 [dependencies]
 eframe = "0.27"

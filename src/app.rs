@@ -431,7 +431,7 @@ impl QemuApp {
         let running = self.proc.is_some();
 
         ui.horizontal(|ui| {
-            ui.heading("QEMU 图形管理器");
+            ui.heading("QemuEr");
             ui.add_space(10.0);
 
             if running {
@@ -988,7 +988,7 @@ impl QemuApp {
             .resizable(false)
             .open(&mut open)
             .show(ctx, |ui| {
-                ui.label(RichText::new("QEMU 图形管理器 0.1.0").strong());
+                ui.label(RichText::new("QemuEr 0.1.0").strong());
                 ui.label("Rust + egui 写的 QEMU 前端：配置参数 → 启动 qemu-system-x86_64。");
                 ui.separator();
                 ui.label(format!("配置文件：{}", qemu::config_path().display()));

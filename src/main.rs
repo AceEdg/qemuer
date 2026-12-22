@@ -1,4 +1,4 @@
-// QEMU 图形管理器 —— Rust + egui 前端
+// QemuEr —— QEMU 图形前端（Rust + egui）
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
@@ -23,12 +23,12 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1000.0, 700.0])
             .with_min_inner_size([820.0, 560.0])
-            .with_title("QEMU 图形管理器"),
+            .with_title("QemuEr"),
         ..Default::default()
     };
 
     eframe::run_native(
-        "QEMU 图形管理器",
+        "QemuEr",
         options,
         Box::new(|cc| {
             fonts::install_cjk(&cc.egui_ctx);
