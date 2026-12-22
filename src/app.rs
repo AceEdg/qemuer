@@ -68,6 +68,11 @@ pub struct QemuApp {
     disk_dlg: Option<DiskCreate>,
     /// 已发出优雅关机信号，等待客户机自己退出
     shutdown_since: Option<Instant>,
+    // 快照管理对话框
+    snap_open: bool,
+    snap_loaded: bool,
+    snap_name: String,
+    snap_list: Vec<qemu::Snapshot>,
 }
 
 impl QemuApp {
@@ -116,6 +121,10 @@ impl QemuApp {
             show_about: false,
             disk_dlg: None,
             shutdown_since: None,
+            snap_open: false,
+            snap_loaded: false,
+            snap_name: String::new(),
+            snap_list: Vec::new(),
         }
     }
 
@@ -213,6 +222,7 @@ impl QemuApp {
         self.last_saved = serde_json::to_string(&self.cfg).unwrap_or_default();
         self.status = format!("已切换到「{}」。", self.cfg.name);
         self.status_bad = false;
+        self.snap_loaded = false;
     }
 
     fn add_vm(&mut self, duplicate: bool) {
@@ -405,6 +415,7 @@ impl eframe::App for QemuApp {
         egui::CentralPanel::default().show(ctx, |ui| self.output_ui(ui));
 
         self.disk_dialog(ctx);
+        self.snap_dialog(ctx);
         self.about_window(ctx);
 
         if self.proc.is_some() {
@@ -651,6 +662,10 @@ impl QemuApp {
             if ui.button("新建磁盘镜像…").clicked() {
                 self.disk_dlg = Some(DiskCreate::default());
             }
+            if ui.button("快照…").clicked() {
+                self.snap_open = true;
+                self.snap_loaded = false;
+            }
             if ui.button("打开配置文件目录").clicked() {
                 reveal_config();
             }
@@ -812,6 +827,149 @@ impl QemuApp {
                     self.status_bad = false;
                     self.force_save();
                 }
+                Err(e) => {
+                    self.status = e;
+                    self.status_bad = true;
+                }
+            }
+        }
+    }
+
+    fn snap_dialog(&mut self, ctx: &egui::Context) {
+        if !self.snap_open {
+            return;
+        }
+
+        let qemu_img = qemu::find_qemu_img(&self.cfg.qemu_path).unwrap_or_default();
+        let disk = self.cfg.disk.trim().to_owned();
+        let running = self.proc.is_some();
+        let snaps = self.snap_list.clone();
+        let mut name = std::mem::take(&mut self.snap_name);
+        let mut action: Option<(&'static str, String)> = None;
+        let mut create_clicked = false;
+        let mut err: Option<String> = None;
+        let ready = !running && !disk.is_empty() && qemu::is_qcow2(&disk) && !qemu_img.is_empty();
+
+        let mut open = self.snap_open;
+        egui::Window::new("快照管理")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                if running {
+                    ui.label("虚拟机正在运行，不能操作快照。先停止或关机。");
+                } else if disk.is_empty() {
+                    ui.label("先在配置里选择磁盘镜像。");
+                } else if !qemu::is_qcow2(&disk) {
+                    ui.label("只有 qcow2 格式支持内部快照。");
+                } else if qemu_img.is_empty() {
+                    ui.label("找不到 qemu-img，请先确认 QEMU 程序路径。");
+                } else {
+                    egui::ScrollArea::vertical().max_height(190.0).show(ui, |ui| {
+                        egui::Grid::new("snap_grid")
+                            .num_columns(4)
+                            .spacing([10.0, 5.0])
+                            .show(ui, |ui| {
+                                for s in &snaps {
+                                    ui.monospace(format!("#{} {}", s.id, s.tag));
+                                    ui.label(&s.vm_size);
+                                    ui.label(&s.date);
+                                    ui.horizontal(|ui| {
+                                        if ui.small_button("回滚").clicked() {
+                                            action = Some(("apply", s.tag.clone()));
+                                        }
+                                        if ui.small_button("删除").clicked() {
+                                            action = Some(("delete", s.tag.clone()));
+                                        }
+                                    });
+                                    ui.end_row();
+                                }
+                            });
+                    });
+                    if snaps.is_empty() {
+                        ui.weak("还没有快照。");
+                    }
+
+                    ui.add_space(4.0);
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.label("新建快照：");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut name)
+                                .desired_width(170.0)
+                                .hint_text("如 clean-system"),
+                        );
+                        if ui.button("创建").clicked() {
+                            let t = name.trim();
+                            if t.is_empty() || t.chars().any(char::is_whitespace) {
+                                err = Some("快照名不能为空且不能包含空格。".to_owned());
+                            } else {
+                                create_clicked = true;
+                            }
+                        }
+                    });
+                }
+            });
+        self.snap_open = open;
+        self.snap_name = name;
+
+        // 打开（或刚变成可操作状态）时刷新列表
+        if ready && !self.snap_loaded {
+            match qemu::list_snapshots(&qemu_img, &disk) {
+                Ok(list) => self.snap_list = list,
+                Err(e) => {
+                    self.status = e;
+                    self.status_bad = true;
+                }
+            }
+            self.snap_loaded = true;
+        }
+
+        if let Some(e) = err {
+            self.status = e;
+            self.status_bad = true;
+        }
+
+        let mut refresh = false;
+        if let Some((kind, tag)) = action {
+            let result = if kind == "apply" {
+                qemu::snapshot_apply(&qemu_img, &disk, &tag)
+            } else {
+                qemu::snapshot_delete(&qemu_img, &disk, &tag)
+            };
+            match result {
+                Ok(()) => {
+                    self.status = format!(
+                        "已{}快照「{}」。",
+                        if kind == "apply" { "回滚到" } else { "删除" },
+                        tag
+                    );
+                    self.status_bad = false;
+                    refresh = true;
+                }
+                Err(e) => {
+                    self.status = e;
+                    self.status_bad = true;
+                }
+            }
+        }
+        if create_clicked {
+            match qemu::snapshot_create(&qemu_img, &disk, self.snap_name.trim()) {
+                Ok(()) => {
+                    self.status = format!("已创建快照「{}」。", self.snap_name.trim());
+                    self.status_bad = false;
+                    self.snap_name.clear();
+                    refresh = true;
+                }
+                Err(e) => {
+                    self.status = e;
+                    self.status_bad = true;
+                }
+            }
+        }
+        if refresh && ready {
+            match qemu::list_snapshots(&qemu_img, &disk) {
+                Ok(list) => self.snap_list = list,
                 Err(e) => {
                     self.status = e;
                     self.status_bad = true;

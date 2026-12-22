@@ -7,6 +7,8 @@ Rust + egui 写的 QEMU 前端。左侧填参数，点「启动」，QEMU 自己
 ## 功能
 
 - **多虚拟机配置列表**：新建 / 复制 / 删除 / 重命名，每台一个 JSON 文件（`%APPDATA%\qemu-gui\vms\`），旧版单配置自动迁移；运行中的虚拟机在列表里标 ●
+- **QMP 优雅关机**：启动时自动挂 QMP，「关机」给客户机发 ACPI 事件由其正常关机，失败自动回退强杀；「强制停止」= 断电
+- **快照管理**：qcow2 内部快照的创建 / 回滚 / 删除（要求 VM 停止、磁盘为 qcow2）
 - 启动 / 停止 `qemu-system-x86_64`，实时抓取 QEMU 的 stdout / stderr 到界面里
 - 创建磁盘镜像（`qemu-img create`：qcow2 / raw，1~8192 GiB，可选预分配元数据）
 - 配置项：内存、CPU 核心与型号、机器类型（q35 / pc）、加速器（whpx / tcg）、显卡（std / virtio / vga-gl / vmware / qxl）、显示后端（默认 / gtk / sdl / none / vnc）、磁盘镜像与总线（ide / sata / virtio / scsi）、安装 ISO、启动顺序、NAT 网络与网卡型号、USB 平板、RTC 本地时间、TCG 多线程、可选固件、任意额外参数
@@ -46,6 +48,15 @@ cargo run -- --print-args --config C:\path\to\vm.json
 
 # 命令行创建磁盘镜像（release 版可用）
 qemu-gui.exe --create-disk D:\vm\disk.qcow2 --size 64 [--format raw] [--prealloc] [--qemu "C:\Program Files\qemu\qemu-system-x86_64.exe"]
+
+# QMP 调试：向运行中的 VM 执行一条 QMP 命令
+qemu-gui.exe --qmp 44450 query-status
+
+# 快照操作（VM 须停止，磁盘须 qcow2）
+qemu-gui.exe --snap D:\vm\disk.qcow2 list
+qemu-gui.exe --snap D:\vm\disk.qcow2 create clean-system
+qemu-gui.exe --snap D:\vm\disk.qcow2 apply clean-system
+qemu-gui.exe --snap D:\vm\disk.qcow2 delete clean-system
 ```
 
 ## 已知坑（重要，全部实测过）

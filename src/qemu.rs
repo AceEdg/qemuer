@@ -696,6 +696,114 @@ mod tests {
         assert_eq!(VmStore::file_for("  "), "vm.json");
         assert_eq!(VmStore::file_for("Windows 11"), "Windows 11.json");
     }
+
+    #[test]
+    fn parse_snapshot_list() {
+        let text = "\
+Snapshot list:
+ID        TAG               VM SIZE                DATE       VM CLOCK
+1         clean             0.5G 2026-12-22 21:30:00   00:00:15.123
+2         before-update     -     2026-12-22 22:00:00   00:00:00.000
+";
+        let snaps = parse_snapshots(text);
+        assert_eq!(snaps.len(), 2);
+        assert_eq!(snaps[0].tag, "clean");
+        assert_eq!(snaps[0].vm_size, "0.5G");
+        assert_eq!(snaps[0].date, "2026-12-22 21:30:00");
+        assert_eq!(snaps[1].id, "2");
+        assert_eq!(snaps[1].vm_size, "-");
+
+        // 空列表 / 乱文本
+        assert!(parse_snapshots("Snapshot list:\nID TAG ...\n").is_empty());
+        assert!(parse_snapshots("").is_empty());
+    }
+}
+
+// ───────────────────────── 快照（qemu-img snapshot）─────────────────────────
+
+#[derive(Debug, Clone)]
+pub struct Snapshot {
+    pub id: String,
+    pub tag: String,
+    pub vm_size: String,
+    pub date: String,
+}
+
+/// 磁盘是不是 qcow2（只有 qcow2 支持内部快照）
+pub fn is_qcow2(path: &str) -> bool {
+    image_format(path) == Some("qcow2")
+}
+
+fn run_qemu_img_capture(qemu_img: &str, args: &[&str]) -> Result<String, String> {
+    let mut cmd = Command::new(qemu_img);
+    cmd.args(args);
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let out = cmd
+        .output()
+        .map_err(|e| format!("执行 qemu-img 失败：{}", e))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(format!(
+            "qemu-img 失败：{}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
+}
+
+/// 解析 `qemu-img snapshot -l` 的文本输出。
+fn parse_snapshots(text: &str) -> Vec<Snapshot> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with("Snapshot list") || t.starts_with("ID") {
+            continue;
+        }
+        let tok: Vec<&str> = t.split_whitespace().collect();
+        // ID TAG VM_SIZE DATE TIME CLOCK
+        if tok.len() < 5 || tok[0].parse::<u32>().is_err() {
+            continue;
+        }
+        out.push(Snapshot {
+            id: tok[0].to_owned(),
+            tag: tok[1].to_owned(),
+            vm_size: tok[2].to_owned(),
+            date: format!("{} {}", tok[3], tok[4]),
+        });
+    }
+    out
+}
+
+pub fn list_snapshots(qemu_img: &str, disk: &str) -> Result<Vec<Snapshot>, String> {
+    let out = run_qemu_img_capture(qemu_img, &["snapshot", "-l", disk])?;
+    Ok(parse_snapshots(&out))
+}
+
+fn snapshot_cmd(qemu_img: &str, flag: &str, tag: &str, disk: &str) -> Result<(), String> {
+    let tag = tag.trim();
+    if tag.is_empty() || tag.chars().any(char::is_whitespace) {
+        return Err("快照名不能为空且不能包含空格。".to_owned());
+    }
+    run_qemu_img_capture(qemu_img, &["snapshot", flag, tag, disk]).map(|_| ())
+}
+
+pub fn snapshot_create(qemu_img: &str, disk: &str, tag: &str) -> Result<(), String> {
+    snapshot_cmd(qemu_img, "-c", tag, disk)
+}
+
+pub fn snapshot_apply(qemu_img: &str, disk: &str, tag: &str) -> Result<(), String> {
+    snapshot_cmd(qemu_img, "-a", tag, disk)
+}
+
+pub fn snapshot_delete(qemu_img: &str, disk: &str, tag: &str) -> Result<(), String> {
+    snapshot_cmd(qemu_img, "-d", tag, disk)
 }
 
 // ───────────────────────────── 子进程 ─────────────────────────────

@@ -15,6 +15,9 @@ fn main() -> eframe::Result<()> {
     if let Some(code) = qmp_mode() {
         std::process::exit(code);
     }
+    if let Some(code) = snap_mode() {
+        std::process::exit(code);
+    }
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -128,6 +131,71 @@ fn qmp_mode() -> Option<i32> {
                 Some(0)
             }
         }
+        Err(e) => {
+            eprintln!("{}", e);
+            Some(1)
+        }
+    }
+}
+
+/// `qemu-gui.exe --snap <磁盘> <list|create|apply|delete> [快照名]`：快照操作的命令行入口。
+fn snap_mode() -> Option<i32> {
+    let argv: Vec<String> = std::env::args().collect();
+    let pos = argv.iter().position(|a| a == "--snap")?;
+    let get = |key: &str| {
+        argv.iter()
+            .position(|a| a == key)
+            .and_then(|i| argv.get(i + 1))
+            .cloned()
+    };
+
+    let disk = match argv.get(pos + 1) {
+        Some(p) if !p.starts_with("--") => p.clone(),
+        _ => {
+            eprintln!("用法: --snap <磁盘> <list|create|apply|delete> [快照名] [--qemu 程序路径]");
+            return Some(2);
+        }
+    };
+    let action = match argv.get(pos + 2) {
+        Some(a) => a.as_str(),
+        None => {
+            eprintln!("缺少操作：list | create | apply | delete");
+            return Some(2);
+        }
+    };
+    let tag = argv
+        .get(pos + 3)
+        .filter(|s| !s.starts_with("--"))
+        .cloned()
+        .unwrap_or_default();
+
+    let qemu_ref = get("--qemu").unwrap_or_default();
+    let qemu_img = qemu::find_qemu_img(&qemu_ref).unwrap_or_default();
+    if qemu_img.is_empty() {
+        eprintln!("找不到 qemu-img，请用 --qemu 指定 qemu-system 的路径");
+        return Some(1);
+    }
+
+    let result = match action {
+        "list" => qemu::list_snapshots(&qemu_img, &disk).map(|list| {
+            if list.is_empty() {
+                println!("（没有快照）");
+            }
+            for s in list {
+                println!("#{} {}\t{}\t{}", s.id, s.tag, s.vm_size, s.date);
+            }
+        }),
+        "create" => qemu::snapshot_create(&qemu_img, &disk, &tag),
+        "apply" => qemu::snapshot_apply(&qemu_img, &disk, &tag),
+        "delete" => qemu::snapshot_delete(&qemu_img, &disk, &tag),
+        _ => {
+            eprintln!("未知操作：{}（可用 list | create | apply | delete）", action);
+            return Some(2);
+        }
+    };
+
+    match result {
+        Ok(()) => Some(0),
         Err(e) => {
             eprintln!("{}", e);
             Some(1)
