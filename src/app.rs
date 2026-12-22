@@ -349,7 +349,14 @@ impl QemuApp {
 
         match qemu::spawn(&self.cfg.qemu_path, &args, &self.log, ctx.clone()) {
             Ok(p) => {
-                self.status = format!("「{}」已启动（PID {}）。关掉 QEMU 窗口即退出。", self.cfg.name, p.pid);
+                self.status = if self.cfg.display.trim() == "vnc" {
+                    format!(
+                        "「{}」已启动（PID {}）。VNC 地址：127.0.0.1:5900。",
+                        self.cfg.name, p.pid
+                    )
+                } else {
+                    format!("「{}」已启动（PID {}）。关掉 QEMU 窗口即退出。", self.cfg.name, p.pid)
+                };
                 self.status_bad = false;
                 self.running_name = Some(self.cfg.name.clone());
                 self.shutdown_since = None;
@@ -723,6 +730,22 @@ impl QemuApp {
         ui.group(|ui| {
             ui.label(RichText::new("命令预览").small().weak());
             ui.monospace(preview);
+
+            if self.cfg.display.trim() == "vnc" {
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("VNC 地址：").small().strong());
+                    ui.monospace("127.0.0.1:5900");
+                    if ui.small_button("复制").clicked() {
+                        ui.output_mut(|o| o.copied_text = "127.0.0.1:5900".to_owned());
+                    }
+                });
+                ui.label(
+                    RichText::new("用 VNC 客户端（TigerVNC / RealVNC 等）连接上面这个地址。")
+                        .small()
+                        .weak(),
+                );
+            }
         });
 
         ui.add_space(6.0);

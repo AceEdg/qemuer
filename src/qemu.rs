@@ -173,7 +173,8 @@ impl VmConfig {
             }
             "vnc" => {
                 arg(&mut a, "-display", "none");
-                arg(&mut a, "-vnc", ":0");
+                // 只绑回环，端口 = 5900 + 显示号(0)
+                arg(&mut a, "-vnc", "127.0.0.1:0");
             }
             other => {
                 if need_gl {
