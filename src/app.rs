@@ -453,6 +453,13 @@ impl QemuApp {
             if ui.button("检测 QEMU").clicked() {
                 self.detect_qemu();
             }
+            if ui.button("新建磁盘").clicked() {
+                self.disk_dlg = Some(DiskCreate::default());
+            }
+            if ui.button("快照").clicked() {
+                self.snap_open = true;
+                self.snap_loaded = false;
+            }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("关于").clicked() {
@@ -659,13 +666,6 @@ impl QemuApp {
 
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            if ui.button("新建磁盘镜像…").clicked() {
-                self.disk_dlg = Some(DiskCreate::default());
-            }
-            if ui.button("快照…").clicked() {
-                self.snap_open = true;
-                self.snap_loaded = false;
-            }
             if ui.button("打开配置文件目录").clicked() {
                 reveal_config();
             }
